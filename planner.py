@@ -8,25 +8,27 @@ chapters = [
     {"name": "Heaps",  "important": True,  "done": False},
 ]
 
-ordered = []
-for c in chapters:
-    if c["important"] and not c["done"]:
-        ordered.append(c)
-for c in chapters:
-    if not c["important"] and not c["done"]:
-        ordered.append(c)
-days = 10
-per_day = math.ceil(len(ordered) / days)
-start = 0
-for day in range(days):
-    remaining = len(ordered) - start
-    count = math.ceil(remaining / (days - day))
-    today = ordered[start:start + count]
-    start += count
+def make_plan(chapters, days):
+    ordered = []
+    for c in chapters:
+        if c["important"] and not c["done"]:
+            ordered.append(c)
+    for c in chapters:
+        if not c["important"] and not c["done"]:
+            ordered.append(c)
 
-    print(f"DAY {day + 1}:")
-    if today:
+    plan = []
+    start = 0
+    for day in range(days):
+        count = math.ceil((len(ordered) - start) / (days - day))
+        plan.append(ordered[start:start + count])
+        start += count
+    return plan
+
+if __name__ == "__main__":
+    for day, today in enumerate(make_plan(chapters, 10), start=1):
+        print(f"Day {day}:")
         for c in today:
             print("  -", c["name"])
-    else:
-        print("  - Revision / practice")
+        if not today:
+            print("  - Revision / practice")
