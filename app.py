@@ -2,6 +2,7 @@ from flask import Flask, request, redirect, session
 from markupsafe import escape
 from werkzeug.security import generate_password_hash, check_password_hash
 from planner import make_plan
+from ai import get_chapters
 from datetime import date
 import sqlite3
 import os
@@ -29,7 +30,8 @@ STYLE = """
     body { font-family: 'Quicksand', sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; min-height: 100vh; color: #4a3f63; background: linear-gradient(160deg, #ffe4f1, #e6e9ff, #e0fbf1) fixed; }
     h1 { text-align: center; color: #7c5cbf; }
     .card { background: white; border-radius: 20px; padding: 14px 18px; margin: 12px 0; box-shadow: 0 6px 18px #7c5cbf22; }
-    input[type=text], input[type=password], input[type=date] { font: inherit; padding: 8px 12px; margin: 4px; border: 2px solid #e3d9fa; border-radius: 14px; }
+    input[type=text], input[type=password], input[type=date], textarea { font: inherit; padding: 8px 12px; margin: 4px 0; border: 2px solid #e3d9fa; border-radius: 14px; }
+    textarea { width: 100%; box-sizing: border-box; }
     button { font: inherit; font-weight: 700; background: #a78bfa; color: white; border: none; border-radius: 20px; padding: 8px 16px; cursor: pointer; }
     button:hover { background: #f472b6; }
     .task { display: flex; justify-content: space-between; align-items: center; margin: 8px 0; }
@@ -50,7 +52,7 @@ def home():
     user_id = session["user_id"]
 
     chapters = []
-    query = "SELECT rowid, name, important, done FROM chapters WHERE user_id = ?"
+    query = "SELECT rowid, name, important, done FROM chapters WHERE user_id = ? ORDER BY important DESC, rowid"
     for id, name, important, done in run(query, (user_id,)):
         chapters.append({"id": id, "name": name, "important": important, "done": done})
 
@@ -66,6 +68,10 @@ def home():
         🎯 {finished} of {len(chapters)} chapters done
         <div class="bar"><div class="fill" style="width:{percent}%"></div></div>
     </div>
+    <form class="card" action="/syllabus" method="post">
+        <textarea name="syllabus" rows="5" placeholder="Paste your syllabus" required></textarea>
+        <button>✨ Add with AI</button>
+    </form>
     <form class="card" action="/add" method="post">
         <input type="text" name="name" placeholder="Chapter name" required>
         <label><input type="checkbox" name="important"> 🔥 Important</label>
@@ -141,9 +147,21 @@ def logout():
 def add():
     if "user_id" not in session:
         return redirect("/login")
-    important = 1 if "important" in request.form else 0
+    important = 2 if "important" in request.form else 0
     run("INSERT INTO chapters VALUES (?, ?, 0, ?)",
         (request.form["name"], important, session["user_id"]))
+    return redirect("/")
+
+@app.route("/syllabus", methods=["POST"])
+def syllabus():
+    if "user_id" not in session:
+        return redirect("/login")
+    chapters = get_chapters(request.form["syllabus"])
+    if not chapters:
+        return STYLE + "<div class='card'>AI is busy. <a href='/'>Try again</a></div>"
+    for name, important in chapters:
+        run("INSERT INTO chapters VALUES (?, ?, 0, ?)",
+            (name, important, session["user_id"]))
     return redirect("/")
 
 @app.route("/exam", methods=["POST"])
