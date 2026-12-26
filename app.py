@@ -1,20 +1,25 @@
-from flask import Flask, request, redirect
+from flask import Flask, request, redirect, session
 from markupsafe import escape
+from werkzeug.security import generate_password_hash, check_password_hash
 from planner import make_plan
 from datetime import date
 import sqlite3
+import os
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "local-test-key")
+DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "study.db")
 
 def run(query, values=()):
-    con = sqlite3.connect("planner.db")
+    con = sqlite3.connect(DB)
     rows = con.execute(query, values).fetchall()
     con.commit()
     con.close()
     return rows
 
-run("CREATE TABLE IF NOT EXISTS chapters (name TEXT, important INTEGER, done INTEGER)")
-run("CREATE TABLE IF NOT EXISTS exam (day TEXT)")
+run("CREATE TABLE IF NOT EXISTS users (username TEXT UNIQUE, password TEXT)")
+run("CREATE TABLE IF NOT EXISTS chapters (name TEXT, important INTEGER, done INTEGER, user_id INTEGER)")
+run("CREATE TABLE IF NOT EXISTS exam (user_id INTEGER, day TEXT)")
 
 STYLE = """
 <meta charset="utf-8">
@@ -24,7 +29,7 @@ STYLE = """
     body { font-family: 'Quicksand', sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; min-height: 100vh; color: #4a3f63; background: linear-gradient(160deg, #ffe4f1, #e6e9ff, #e0fbf1) fixed; }
     h1 { text-align: center; color: #7c5cbf; }
     .card { background: white; border-radius: 20px; padding: 14px 18px; margin: 12px 0; box-shadow: 0 6px 18px #7c5cbf22; }
-    input[type=text], input[type=date] { font: inherit; padding: 8px 12px; border: 2px solid #e3d9fa; border-radius: 14px; }
+    input[type=text], input[type=password], input[type=date] { font: inherit; padding: 8px 12px; margin: 4px; border: 2px solid #e3d9fa; border-radius: 14px; }
     button { font: inherit; font-weight: 700; background: #a78bfa; color: white; border: none; border-radius: 20px; padding: 8px 16px; cursor: pointer; }
     button:hover { background: #f472b6; }
     .task { display: flex; justify-content: space-between; align-items: center; margin: 8px 0; }
@@ -40,17 +45,23 @@ STYLE = """
 
 @app.route("/")
 def home():
+    if "user_id" not in session:
+        return redirect("/login")
+    user_id = session["user_id"]
+
     chapters = []
-    for id, name, important, done in run("SELECT rowid, name, important, done FROM chapters"):
+    query = "SELECT rowid, name, important, done FROM chapters WHERE user_id = ?"
+    for id, name, important, done in run(query, (user_id,)):
         chapters.append({"id": id, "name": name, "important": important, "done": done})
 
-    saved = run("SELECT day FROM exam")
+    saved = run("SELECT day FROM exam WHERE user_id = ?", (user_id,))
     exam_day = saved[0][0] if saved else ""
     finished = sum(c["done"] for c in chapters)
     percent = finished * 100 / len(chapters) if chapters else 0
 
     page = STYLE + f"""
     <h1>📚 AI Study Planner ✨</h1>
+    <p>Hi, {escape(session["username"])} 👋 <a href="/logout">Logout</a></p>
     <div class="card">
         🎯 {finished} of {len(chapters)} chapters done
         <div class="bar"><div class="fill" style="width:{percent}%"></div></div>
@@ -65,8 +76,8 @@ def home():
         <input type="date" name="day" value="{escape(exam_day)}" required>
         <button>Save</button>
     </form>
-    <form class="card" action="/reset" method="post" onsubmit="return confirm('Reset all progress?')">
-        <button>🔄 Reset progress</button>
+    <form class="card" action="/reset" method="post" onsubmit="return confirm('Delete all chapters?')">
+        <button>🗑️ Delete all chapters</button>
     </form>
     """
     if not exam_day:
@@ -90,26 +101,72 @@ def home():
         page += "</div>"
     return page
 
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    message = ""
+    if request.method == "POST":
+        username = request.form["username"]
+        password = request.form["password"]
+        user = run("SELECT rowid, password FROM users WHERE username = ?", (username,))
+        if request.form["action"] == "signup":
+            if user:
+                message = "Username already taken"
+            else:
+                run("INSERT INTO users VALUES (?, ?)",
+                    (username, generate_password_hash(password)))
+                message = "Account created, now log in"
+        elif user and check_password_hash(user[0][1], password):
+            session["user_id"] = user[0][0]
+            session["username"] = username
+            return redirect("/")
+        else:
+            message = "Wrong username or password"
+    return STYLE + f"""
+    <h1>🌷 Welcome</h1>
+    <form class="card" method="post">
+        <p>{message}</p>
+        <input type="text" name="username" placeholder="Username" required>
+        <input type="password" name="password" placeholder="Password" required>
+        <button name="action" value="login">Login</button>
+        <button name="action" value="signup">Sign up</button>
+    </form>
+    """
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect("/login")
+
 @app.route("/add", methods=["POST"])
 def add():
+    if "user_id" not in session:
+        return redirect("/login")
     important = 1 if "important" in request.form else 0
-    run("INSERT INTO chapters VALUES (?, ?, 0)", (request.form["name"], important))
+    run("INSERT INTO chapters VALUES (?, ?, 0, ?)",
+        (request.form["name"], important, session["user_id"]))
     return redirect("/")
 
 @app.route("/exam", methods=["POST"])
 def exam():
-    run("DELETE FROM exam")
-    run("INSERT INTO exam VALUES (?)", (request.form["day"],))
+    if "user_id" not in session:
+        return redirect("/login")
+    run("DELETE FROM exam WHERE user_id = ?", (session["user_id"],))
+    run("INSERT INTO exam VALUES (?, ?)", (session["user_id"], request.form["day"]))
     return redirect("/")
 
 @app.route("/done/<int:id>", methods=["POST"])
 def done(id):
-    run("UPDATE chapters SET done = 1 WHERE rowid = ?", (id,))
+    if "user_id" not in session:
+        return redirect("/login")
+    run("UPDATE chapters SET done = 1 WHERE rowid = ? AND user_id = ?",
+        (id, session["user_id"]))
     return redirect("/")
 
 @app.route("/reset", methods=["POST"])
 def reset():
-    run("UPDATE chapters SET done = 0")
+    if "user_id" not in session:
+        return redirect("/login")
+    run("DELETE FROM chapters WHERE user_id = ?", (session["user_id"],))
     return redirect("/")
 
 if __name__ == "__main__":
